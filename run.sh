@@ -11,6 +11,15 @@ cd "$(dirname "$(readlink -f "$0")")"
 source ./paths.sh
 mkdir -p "$DATA" "$CACHE"
 
+# The private Wine tree carries a copy of wineserver and ntdll from the image
+# it was built against. The image's Wine version is still 11.16, so the
+# launcher's version check cannot tell a pre-NTSync tree from the new one;
+# rebuild it once when its wineserver lacks NTSync support.
+if [[ "${1:-}" != --check && -f "$DATA/wine/bin/wineserver" ]] \
+   && ! grep -aq '/dev/ntsync' "$DATA/wine/bin/wineserver" 2>/dev/null; then
+  rm -rf "$DATA/wine"
+fi
+
 args=(
   --rm --name rekordbox
   --network host                               # OAuth logins redirect the browser to 127.0.0.1:5500x

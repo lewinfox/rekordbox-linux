@@ -2,7 +2,8 @@
 
 Rekordbox 7.2.x on Linux, using the Wine patches from
 [MrNorm/rekordbox-wine](https://github.com/MrNorm/rekordbox-wine) (pinned to `74dd927`),
-built into an Ubuntu 24.04 image with wine-staging 11.16.
+built into an Ubuntu 24.04 image with Wine Staging 11.16 compiled from source
+with NTSync support.
 
 ## Use
 
@@ -25,6 +26,14 @@ is shared in and appears in rekordbox as `C:\users\dj\Music`. The library itself
 - **Login screen freezes**: the upstream Debian build deps lack `libgl-dev`/`libegl-dev`,
   so the patched `winex11.so` builds without OpenGL, Direct3D can't start, and rekordbox
   never repaints. The Dockerfile adds them and fails the build if `winex11.so` lacks EGL.
+- **Audio/visual stutter — NTSync**: WineHQ's Ubuntu 24.04 packages are built
+  against 6.8 kernel headers and lack NTSync, even when `/dev/ntsync` is passed
+  into the container. The image therefore compiles Wine Staging 11.16 from
+  source with the Linux 6.14+ `linux/ntsync.h` UAPI header. `host-setup.sh`
+  loads the host `ntsync` module and `run.sh` passes `/dev/ntsync` through;
+  `wineserver` opens it once at startup. The first image build compiles Wine,
+  so it takes longer than the old binary-package build. `run.sh` also rebuilds
+  a private Wine tree created before NTSync support was added.
 - **MP3s fail to analyse** (`FileReader.cpp:102`): Wine decodes through GStreamer, and
   `plugins-base` alone can't read MP3. Needs `plugins-good`/`ugly`/`libav`.
 - The container also needs Mesa GL/Vulkan drivers, and audio sockets mounted outside
@@ -67,8 +76,9 @@ is shared in and appears in rekordbox as `C:\users\dj\Music`. The library itself
 
 ## Licence
 
-The scripts and docs in this repo are MIT (see `LICENSE`). Nothing third-party is
-included: the image build downloads wine-staging (LGPL), the
+The scripts and docs in this repo are MIT (see `LICENSE`). `files/linux-ntsync.h`
+is the Linux UAPI NTSync header (GPL-2.0 WITH Linux-syscall-note). The image
+build downloads Wine Staging sources (LGPL) and the
 [rekordbox-wine](https://github.com/MrNorm/rekordbox-wine) patches (LGPL-2.1 / MIT) and
 Microsoft's core fonts (accepting their EULA), and `run.sh --install` downloads
 rekordbox itself from rekordbox.com. Don't publish a built image without checking
