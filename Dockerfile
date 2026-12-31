@@ -9,25 +9,31 @@
 # NTSync support at all, regardless of /dev/ntsync being passed into the
 # container. Build the full Wine staging tree against a current UAPI header
 # here, then install it over WineHQ's packages in the final image.
+#
+# WINE_VERSION pins the Wine source, Wine Staging patchset and WineHQ package
+# version together; update both checksums when changing it.
 # ============================================================================
-FROM ubuntu:24.04 AS wine-ntsync
-
-ARG WINE_SRC_VER=11.16
-ARG WINE_STAGING_VER=11.16
+ARG WINE_VERSION=11.16
 ARG WINE_SRC_SHA256=c66e2090343dcd727f7f7fd2f87ee0bfb0b118790c1d745ab7b8a4c3a4197f2f
 ARG WINE_STAGING_SHA256=28eb4f177bd6aaeacd23439b5acb973a368fd6a8f94783716da1d9345834ef70
+
+FROM ubuntu:24.04 AS wine-ntsync
+
+ARG WINE_VERSION
+ARG WINE_SRC_SHA256
+ARG WINE_STAGING_SHA256
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    autoconf automake bsdextrautils build-essential ca-certificates clang curl flex bison gawk git gettext \
-    libasound2-dev libavcodec-dev libavformat-dev libavutil-dev libcups2-dev \
+    autoconf automake bsdextrautils build-essential ca-certificates curl file flex bison gawk git gettext \
+    libasound2-dev libavcodec-dev libavformat-dev libavutil-dev \
     libdbus-1-dev libegl-dev libfontconfig-dev libfreetype-dev libgl-dev \
     libgnutls28-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
-    libkrb5-dev libpcap-dev libpulse-dev libsane-dev libudev-dev \
+    libpulse-dev libudev-dev \
     libusb-1.0-0-dev libvulkan-dev libwayland-dev \
     libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxfixes-dev \
     libxi-dev libxinerama-dev libxkbcommon-dev libxkbregistry-dev libxrandr-dev \
-    libxrender-dev libxshmfence-dev libxxf86vm-dev lld patch perl pkg-config \
+    libxrender-dev libxshmfence-dev libxxf86vm-dev patch perl pkg-config \
     python3 xz-utils \
     gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 gcc-mingw-w64-i686 g++-mingw-w64-i686 \
  && rm -rf /var/lib/apt/lists/*
@@ -38,31 +44,45 @@ COPY files/linux-ntsync.h /usr/include/linux/ntsync.h
 
 RUN set -eux; \
     mkdir -p /src; cd /src; \
-    curl -fsSL -o wine-$WINE_SRC_VER.tar.xz \
-      "https://dl.winehq.org/wine/source/${WINE_SRC_VER%%.*}.x/wine-$WINE_SRC_VER.tar.xz"; \
-    echo "$WINE_SRC_SHA256  wine-$WINE_SRC_VER.tar.xz" | sha256sum -c -; \
-    tar -xf wine-$WINE_SRC_VER.tar.xz; \
-    curl -fsSL -o wine-staging-$WINE_STAGING_VER.tar.gz \
-      "https://gitlab.winehq.org/wine/wine-staging/-/archive/v$WINE_STAGING_VER/wine-staging-v$WINE_STAGING_VER.tar.gz"; \
-    echo "$WINE_STAGING_SHA256  wine-staging-$WINE_STAGING_VER.tar.gz" | sha256sum -c -; \
-    tar -xf wine-staging-$WINE_STAGING_VER.tar.gz; \
-    cd /src/wine-$WINE_SRC_VER; \
-    python3 /src/wine-staging-v$WINE_STAGING_VER/staging/patchinstall.py --all; \
+    curl -fsSL -o wine-$WINE_VERSION.tar.xz \
+      "https://dl.winehq.org/wine/source/${WINE_VERSION%%.*}.x/wine-$WINE_VERSION.tar.xz"; \
+    echo "$WINE_SRC_SHA256  wine-$WINE_VERSION.tar.xz" | sha256sum -c -; \
+    tar -xf wine-$WINE_VERSION.tar.xz; \
+    curl -fsSL -o wine-staging-$WINE_VERSION.tar.gz \
+      "https://gitlab.winehq.org/wine/wine-staging/-/archive/v$WINE_VERSION/wine-staging-v$WINE_VERSION.tar.gz"; \
+    echo "$WINE_STAGING_SHA256  wine-staging-$WINE_VERSION.tar.gz" | sha256sum -c -; \
+    tar -xf wine-staging-$WINE_VERSION.tar.gz; \
+    cd /src/wine-$WINE_VERSION; \
+    python3 /src/wine-staging-v$WINE_VERSION/staging/patchinstall.py --all; \
     ./configure --enable-archs=i386,x86_64 --disable-tests \
       --prefix=/opt/wine-staging --libdir=/opt/wine-staging/lib; \
     make -j"$(nproc)"; \
     make install; \
+    test "$(/opt/wine-staging/bin/wine --version)" = "wine-$WINE_VERSION (Staging)"; \
     strings /opt/wine-staging/bin/wineserver | grep -q '/dev/ntsync'; \
+    strings /opt/wine-staging/lib/wine/x86_64-unix/ntdll.so | grep -qi ntsync; \
     test -f /opt/wine-staging/lib/wine/x86_64-unix/winealsa.so; \
     test -f /opt/wine-staging/lib/wine/x86_64-unix/winex11.so; \
     test -f /opt/wine-staging/lib/wine/x86_64-unix/winegstreamer.so; \
+    test -f /opt/wine-staging/lib/wine/x86_64-unix/winepulse.so; \
+    test -f /opt/wine-staging/lib/wine/x86_64-unix/winewayland.so; \
+    test -f /opt/wine-staging/lib/wine/x86_64-unix/winevulkan.so; \
     test -f /opt/wine-staging/lib/wine/x86_64-windows/ntdll.dll; \
     test -f /opt/wine-staging/lib/wine/i386-windows/ntdll.dll; \
-    /opt/wine-staging/bin/wine --version
+    find /opt/wine-staging/bin /opt/wine-staging/lib/wine/x86_64-unix -type f \
+      -exec sh -c 'for f; do case "$(file -b "$f")" in *ELF*) strip --strip-unneeded "$f";; esac; done' _ {} +; \
+    find /opt/wine-staging/lib/wine/x86_64-windows -type f \
+      \( -name '*.dll' -o -name '*.exe' -o -name '*.drv' -o -name '*.sys' -o -name '*.ocx' -o -name '*.cpl' -o -name '*.acm' \) \
+      -exec x86_64-w64-mingw32-strip --strip-debug {} +; \
+    find /opt/wine-staging/lib/wine/i386-windows -type f \
+      \( -name '*.dll' -o -name '*.exe' -o -name '*.drv' -o -name '*.sys' -o -name '*.ocx' -o -name '*.cpl' -o -name '*.acm' \) \
+      -exec i686-w64-mingw32-strip --strip-debug {} +; \
+    test "$(/opt/wine-staging/bin/wine --version)" = "wine-$WINE_VERSION (Staging)"; \
+    rm -rf /src
 
 FROM ubuntu:24.04
 
-ARG WINE_PKG_VER=11.16~noble-1
+ARG WINE_VERSION
 ARG RBW_COMMIT=74dd927
 ARG UID=1000
 ARG GID=1000
@@ -71,6 +91,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 # WineHQ repo, wine-staging pinned to the one version the patch series fits.
 RUN dpkg --add-architecture i386 \
+ && PKG_VER="${WINE_VERSION}~noble-1" \
  && apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
  && mkdir -p /etc/apt/keyrings \
@@ -80,9 +101,10 @@ RUN dpkg --add-architecture i386 \
     https://dl.winehq.org/wine-builds/ubuntu/dists/noble/winehq-noble.sources \
  && apt-get update \
  && apt-get install -y --install-recommends \
-    winehq-staging=$WINE_PKG_VER wine-staging=$WINE_PKG_VER \
-    wine-staging-amd64=$WINE_PKG_VER wine-staging-i386:i386=$WINE_PKG_VER \
+    "winehq-staging=$PKG_VER" "wine-staging=$PKG_VER" \
+    "wine-staging-amd64=$PKG_VER" "wine-staging-i386:i386=$PKG_VER" \
  && apt-mark hold winehq-staging wine-staging wine-staging-amd64 wine-staging-i386:i386 \
+ && rm -rf /opt/wine-staging \
  && rm -rf /var/lib/apt/lists/*
 
 # Build tools (from packaging/debian/control) plus runtime helpers.
@@ -100,9 +122,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Use our full source build (NTSync compiled in) instead of WineHQ's noble
 # binaries. The WineHQ packages stay installed to provide /usr/bin symlinks and
-# runtime dependencies; their /opt/wine-staging tree is replaced wholesale so
-# no stock i386/amd64 files are mixed with the new build.
-RUN rm -rf /opt/wine-staging
+# runtime dependencies; their /opt/wine-staging tree was deleted in the install
+# layer above so no stock i386/amd64 files are mixed with the new build.
 COPY --from=wine-ntsync /opt/wine-staging /opt/wine-staging
 
 # Build and install the rekordbox-wine package (20-30 min: compiles patched Wine parts).
@@ -155,7 +176,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends fonts-symbola \
  && fc-list | grep -qi "Symbola" \
  && rm -rf /var/lib/apt/lists/*
 COPY files/dwrite-null-text.patch files/dwrite-emoji-fallback.patch /tmp/
-RUN v="${WINE_PKG_VER%%~*}" && pe=/opt/wine-staging/lib/wine/x86_64-windows \
+RUN v="${WINE_VERSION}" && pe=/opt/wine-staging/lib/wine/x86_64-windows \
  && mkdir /tmp/wb && cd /tmp/wb \
  && curl -fsSL "https://dl.winehq.org/wine/source/${v%%.*}.x/wine-$v.tar.xz" | tar -xJ \
  && cd "wine-$v" && for p in /tmp/dwrite-*.patch; do patch -p1 < "$p" || exit 1; done \
