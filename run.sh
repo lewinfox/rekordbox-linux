@@ -40,7 +40,18 @@ fi
 [[ -S "$RUNTIME/pipewire-0" ]]   && args+=(-v "$RUNTIME/pipewire-0:/run/pipewire-0" -e PIPEWIRE_REMOTE=/run/pipewire-0)
 [[ -S "$RUNTIME/pulse/native" ]] && args+=(-v "$RUNTIME/pulse/native:/run/pulse-native" -e PULSE_SERVER=unix:/run/pulse-native)
 [[ -S /run/dbus/system_bus_socket ]] && args+=(-v /run/dbus/system_bus_socket:/run/dbus/system_bus_socket)
-[[ -d /media/$USER ]] && args+=(-v "/media/$USER:/media/$USER:rslave")   # USB sticks for export
+# USB sticks for export (Arch/udisks2 mounts under /run/media, not /media)
+for m in /media/$USER /run/media/$USER; do
+  [[ -d $m ]] && args+=(-v "$m:$m:rslave")
+done
+
+# The same sticks as a folder on C: too. Drive-type detection keeps
+# re-classifying the removable exFAT device as a floppy, which rekordbox
+# refuses for the Master Database; a plain C: folder has no drive type.
+if [[ -d /run/media/$USER ]]; then
+  mkdir -p "$DATA/prefix/drive_c/usb"
+  args+=(-v "/run/media/$USER:/home/dj/.local/share/rekordbox-wine/prefix/drive_c/usb:rslave")
+fi
 
 # GPU, in the host's video/render groups
 [[ -d /dev/dri ]] && args+=(--device /dev/dri)
@@ -100,6 +111,14 @@ else
       WINEPREFIX=$D/prefix WINESERVER=$D/wine/bin/wineserver WINEDEBUG=-all \
         "$D/wine/bin/wine" reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer" \
         /v NoTrayItemsDisplay /t REG_DWORD /d 1 /f >/dev/null 2>&1 || true
+    fi
+    # Keep the USB stick drive letter a hard disk, not a floppy: Wine
+    # re-detects a removable exFAT device as a floppy on every start, and
+    # rekordbox refuses a floppy as the master database location.
+    if [ "${1:-}" != --check ]; then
+      WINEPREFIX=$D/prefix WINESERVER=$D/wine/bin/wineserver WINEDEBUG=-all \
+        "$D/wine/bin/wine" reg add "HKLM\\Software\\Wine\\Drives" \
+        /v "d:" /d hd /f >/dev/null 2>&1 || true
     fi
     exec rekordbox-wine "$@"' \
     rekordbox-wine "$@"
