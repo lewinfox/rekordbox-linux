@@ -1,5 +1,65 @@
 # rekordbox 7.2.x under patched wine-staging 11.16, via github.com/MrNorm/rekordbox-wine.
 # Build:  ./build.sh      Run:  ./run.sh
+
+# ============================================================================
+# NTSync-capable Wine staging 11.16
+#
+# WineHQ's Ubuntu 24.04 ("noble") packages are built against the original
+# 6.8 kernel headers, which predate <linux/ntsync.h>. Their wineserver has no
+# NTSync support at all, regardless of /dev/ntsync being passed into the
+# container. Build the full Wine staging tree against a current UAPI header
+# here, then install it over WineHQ's packages in the final image.
+# ============================================================================
+FROM ubuntu:24.04 AS wine-ntsync
+
+ARG WINE_SRC_VER=11.16
+ARG WINE_STAGING_VER=11.16
+ARG WINE_SRC_SHA256=c66e2090343dcd727f7f7fd2f87ee0bfb0b118790c1d745ab7b8a4c3a4197f2f
+ARG WINE_STAGING_SHA256=28eb4f177bd6aaeacd23439b5acb973a368fd6a8f94783716da1d9345834ef70
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    autoconf automake bsdextrautils build-essential ca-certificates clang curl flex bison gawk git gettext \
+    libasound2-dev libavcodec-dev libavformat-dev libavutil-dev libcups2-dev \
+    libdbus-1-dev libegl-dev libfontconfig-dev libfreetype-dev libgl-dev \
+    libgnutls28-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+    libkrb5-dev libpcap-dev libpulse-dev libsane-dev libudev-dev \
+    libusb-1.0-0-dev libvulkan-dev libwayland-dev \
+    libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxfixes-dev \
+    libxi-dev libxinerama-dev libxkbcommon-dev libxkbregistry-dev libxrandr-dev \
+    libxrender-dev libxshmfence-dev libxxf86vm-dev lld patch perl pkg-config \
+    python3 xz-utils \
+    gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 gcc-mingw-w64-i686 g++-mingw-w64-i686 \
+ && rm -rf /var/lib/apt/lists/*
+
+# Wine's configure only checks whether <linux/ntsync.h> exists. Ship the
+# Linux 6.14+ UAPI header instead of relying on Ubuntu 24.04's 6.8 headers.
+COPY files/linux-ntsync.h /usr/include/linux/ntsync.h
+
+RUN set -eux; \
+    mkdir -p /src; cd /src; \
+    curl -fsSL -o wine-$WINE_SRC_VER.tar.xz \
+      "https://dl.winehq.org/wine/source/${WINE_SRC_VER%%.*}.x/wine-$WINE_SRC_VER.tar.xz"; \
+    echo "$WINE_SRC_SHA256  wine-$WINE_SRC_VER.tar.xz" | sha256sum -c -; \
+    tar -xf wine-$WINE_SRC_VER.tar.xz; \
+    curl -fsSL -o wine-staging-$WINE_STAGING_VER.tar.gz \
+      "https://gitlab.winehq.org/wine/wine-staging/-/archive/v$WINE_STAGING_VER/wine-staging-v$WINE_STAGING_VER.tar.gz"; \
+    echo "$WINE_STAGING_SHA256  wine-staging-$WINE_STAGING_VER.tar.gz" | sha256sum -c -; \
+    tar -xf wine-staging-$WINE_STAGING_VER.tar.gz; \
+    cd /src/wine-$WINE_SRC_VER; \
+    python3 /src/wine-staging-v$WINE_STAGING_VER/staging/patchinstall.py --all; \
+    ./configure --enable-archs=i386,x86_64 --disable-tests \
+      --prefix=/opt/wine-staging --libdir=/opt/wine-staging/lib; \
+    make -j"$(nproc)"; \
+    make install; \
+    strings /opt/wine-staging/bin/wineserver | grep -q '/dev/ntsync'; \
+    test -f /opt/wine-staging/lib/wine/x86_64-unix/winealsa.so; \
+    test -f /opt/wine-staging/lib/wine/x86_64-unix/winex11.so; \
+    test -f /opt/wine-staging/lib/wine/x86_64-unix/winegstreamer.so; \
+    test -f /opt/wine-staging/lib/wine/x86_64-windows/ntdll.dll; \
+    test -f /opt/wine-staging/lib/wine/i386-windows/ntdll.dll; \
+    /opt/wine-staging/bin/wine --version
+
 FROM ubuntu:24.04
 
 ARG WINE_PKG_VER=11.16~noble-1
@@ -37,6 +97,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     alsa-utils pipewire-alsa pulseaudio-utils usbutils kmod \
     fonts-noto-core fonts-liberation2 xdg-utils \
  && rm -rf /var/lib/apt/lists/*
+
+# Use our full source build (NTSync compiled in) instead of WineHQ's noble
+# binaries. The WineHQ packages stay installed to provide /usr/bin symlinks and
+# runtime dependencies; their /opt/wine-staging tree is replaced wholesale so
+# no stock i386/amd64 files are mixed with the new build.
+RUN rm -rf /opt/wine-staging
+COPY --from=wine-ntsync /opt/wine-staging /opt/wine-staging
 
 # Build and install the rekordbox-wine package (20-30 min: compiles patched Wine parts).
 RUN git clone https://github.com/MrNorm/rekordbox-wine.git /src/rekordbox-wine \
